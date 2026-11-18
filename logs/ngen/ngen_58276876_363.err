@@ -1,0 +1,44 @@
+Definition of "au" in "/usr/share/udunits/udunits2-accepted.xml", line 123, overrides prefixed-unit "1.6605402e-45 kilogram"
+Definition of "kt" in "/usr/share/udunits/udunits2-common.xml", line 105, overrides prefixed-unit "1000000 kilogram"
+Definition of "microns" in "/usr/share/udunits/udunits2-common.xml", line 411, overrides prefixed-unit "1e-15 second"
+Definition of "ft" in "/usr/share/udunits/udunits2-common.xml", line 522, overrides prefixed-unit "1e-12 kilogram"
+Definition of "yd" in "/usr/share/udunits/udunits2-common.xml", line 531, overrides prefixed-unit "8.64e-20 second"
+Definition of "pt" in "/usr/share/udunits/udunits2-common.xml", line 785, overrides prefixed-unit "1e-09 kilogram"
+Definition of "at" in "/usr/share/udunits/udunits2-common.xml", line 1250, overrides prefixed-unit "1e-15 kilogram"
+Definition of "ph" in "/usr/share/udunits/udunits2-common.xml", line 1880, overrides prefixed-unit "3.6e-09 second"
+Definition of "nt" in "/usr/share/udunits/udunits2-common.xml", line 1889, overrides prefixed-unit "1e-06 kilogram"
+2026-11-11 02:07:03,447 - root - INFO - [AbstractNetwork.py:525 - create_independent_networks]: organizing connections into reaches ...
+2026-11-11 02:07:03,448 - root - DEBUG - [AbstractNetwork.py:554 - create_independent_networks]: reach organization complete in 0.0003218650817871094 seconds.
+2026-11-11 02:07:03,448 - root - INFO - [AbstractNetwork.py:682 - initial_warmstate_preprocess]: setting channel initial states ...
+2026-11-11 02:07:03,448 - root - DEBUG - [AbstractNetwork.py:737 - initial_warmstate_preprocess]: channel initial states complete in 0.00028705596923828125 seconds.
+2026-11-11 02:20:41,045 - root - INFO - [AbstractNetwork.py:128 - assemble_forcings]: Creating a DataFrame of lateral inflow forcings ...
+2026-11-11 02:22:21,192 - root - DEBUG - [AbstractNetwork.py:134 - assemble_forcings]: lateral inflow DataFrame creation complete in 100.14749193191528 seconds.
+2026-11-11 02:22:21,196 - root - INFO - [DataAssimilation.py:77 - __init__]: NudgingDA class is Started.
+2026-11-11 02:22:21,205 - root - DEBUG - [DataAssimilation.py:219 - __init__]: NudgingDA class is completed in 0.008150815963745117 seconds.
+2026-11-11 02:22:21,206 - root - INFO - [DataAssimilation.py:286 - __init__]: PersistenceDA class is started.
+2026-11-11 02:22:21,220 - root - DEBUG - [DataAssimilation.py:545 - __init__]: PersistenceDA class is completed in 0.013759851455688477 seconds.
+2026-11-11 02:22:21,220 - root - INFO - [DataAssimilation.py:840 - __init__]: RFCDA class is started.
+2026-11-11 02:22:21,221 - root - DEBUG - [DataAssimilation.py:937 - __init__]: RFCDA class is completed in 0.0005993843078613281 seconds.
+2026-11-11 02:22:21,221 - root - INFO - [DataAssimilation.py:719 - __init__]: great_lake class is started.
+2026-11-11 02:22:21,221 - root - DEBUG - [DataAssimilation.py:749 - __init__]: great_lake class is completed in 0.0002503395080566406 seconds.
+2026-11-11 02:22:21,222 - root - INFO - [__main__.py:1183 - nwm_route]: executing routing computation ...
+2026-11-11 02:22:21,223 - root - INFO - [compute.py:653 - compute_nhd_routing_v02]: JIT Preprocessing time 0.0009350776672363281 seconds.
+2026-11-11 02:22:21,223 - root - INFO - [compute.py:654 - compute_nhd_routing_v02]: starting Parallel JIT calculation
+2026-11-11 02:22:43,858 - root - INFO - [compute.py:894 - compute_nhd_routing_v02]: PARALLEL TIME 22.634774446487427 seconds.
+2026-11-11 02:22:43,858 - root - DEBUG - [__main__.py:1260 - nwm_route]: MC computation complete in 22.636698961257935 seconds.
+2026-11-11 02:22:43,858 - root - DEBUG - [__main__.py:1330 - nwm_route]: ordered reach computation complete in 22.63681125640869 seconds.
+2026-11-11 02:22:43,861 - root - INFO - [output.py:180 - nwm_output_generator]: Handling output ...
+2026-11-11 02:22:45,364 - root - DEBUG - [output.py:288 - nwm_output_generator]: Constructing the FVD DataFrame took 1.4948694705963135 seconds.
+2026-11-11 02:23:03,842 - root - DEBUG - [nhd_io.py:2448 - write_flowveldepth]: Completed the write_flowveldepth function
+2026-11-11 02:23:03,865 - root - INFO - [output.py:538 - nwm_output_generator]: - writing t-route flow results at gage locations to CHANOBS file
+2026-11-11 02:23:07,508 - root - DEBUG - [output.py:568 - nwm_output_generator]: writing flow data to CHANOBS took 3.6434638500213623 seconds.
+2026-11-11 02:23:07,508 - root - DEBUG - [output.py:610 - nwm_output_generator]: output complete in 23.647775650024414 seconds.
+2026-11-11 02:23:07,589 - root - DEBUG - [__main__.py:342 - main_v04]: process complete in 965.4784140586853 seconds.
+2026-11-11 02:23:07,589 - root - INFO - [__main__.py:344 - main_v04]: ************ TIMING SUMMARY ************
+2026-11-11 02:23:07,589 - root - INFO - [__main__.py:345 - main_v04]: ----------------------------------------
+2026-11-11 02:23:07,589 - root - INFO - [__main__.py:346 - main_v04]: Network graph construction: 1.34 secs, 0.14 %
+2026-11-11 02:23:07,589 - root - INFO - [__main__.py:353 - main_v04]: Forcing array construction: 917.77 secs, 95.06 %
+2026-11-11 02:23:07,589 - root - INFO - [__main__.py:360 - main_v04]: Routing computations: 22.64 secs, 2.34 %
+2026-11-11 02:23:07,589 - root - INFO - [__main__.py:367 - main_v04]: Output writing: 23.73 secs, 2.46 %
+2026-11-11 02:23:07,589 - root - INFO - [__main__.py:374 - main_v04]: ----------------------------------------
+2026-11-11 02:23:07,589 - root - INFO - [__main__.py:375 - main_v04]: Total execution time: 965.48 secs

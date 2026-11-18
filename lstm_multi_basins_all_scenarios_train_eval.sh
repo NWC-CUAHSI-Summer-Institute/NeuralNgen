@@ -19,7 +19,7 @@ export PYTHONPATH=/bighome/hdagne1:${PYTHONPATH}
 export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
 mkdir -p runs/logs
 
-VER=${VER:-v2}
+VER=${VER:-v4}      # Pleaase switch between configs versions under /bighome/hdagne1/NeuralNGEN/configs
 SCENARIOS=(mse rfl fdc all)
 SCENARIO=${SCENARIOS[$SLURM_ARRAY_TASK_ID]}
 CFG=configs/scoring_rule_multi_${SCENARIO}_${VER}.yml
