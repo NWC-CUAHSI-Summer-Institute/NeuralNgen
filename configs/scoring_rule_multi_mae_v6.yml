@@ -1,0 +1,75 @@
+gauges_root: /bighome/hdagne1/Data/CAMELS_US_ngiab_full
+streamflow_dir: /bighome/hdagne1/Data/usgs_streamflow_ref
+basin_file: /bighome/hdagne1/NeuralNGEN/basin_lists/ready_basins_filtered_updated.txt
+clusters_file: /bighome/hdagne1/NeuralNGEN/data/hydro_clusters_k8.csv
+
+dynamic_inputs:
+  - APCP_surface
+  - DLWRF_surface
+  - DSWRF_surface
+  - PRES_surface
+  - SPFH_2maboveground
+  - TMP_2maboveground
+  - UGRD_10maboveground
+  - VGRD_10maboveground
+
+static_attributes:
+  - mode.bexp_soil_layers_stag=1
+  - mode.bexp_soil_layers_stag=2
+  - mode.bexp_soil_layers_stag=3
+  - mode.bexp_soil_layers_stag=4
+  - geom_mean.dksat_soil_layers_stag=1
+  - geom_mean.dksat_soil_layers_stag=2
+  - geom_mean.dksat_soil_layers_stag=3
+  - geom_mean.dksat_soil_layers_stag=4
+  - geom_mean.psisat_soil_layers_stag=1
+  - geom_mean.psisat_soil_layers_stag=2
+  - geom_mean.psisat_soil_layers_stag=3
+  - geom_mean.psisat_soil_layers_stag=4
+  - mean.cwpvt
+  - mean.mfsno
+  - mean.mp
+  - mean.refkdt
+  - mean.slope_1km
+  - mean.smcmax_soil_layers_stag=1
+  - mean.smcmax_soil_layers_stag=2
+  - mean.smcmax_soil_layers_stag=3
+  - mean.smcmax_soil_layers_stag=4
+  - mean.smcwlt_soil_layers_stag=1
+  - mean.smcwlt_soil_layers_stag=2
+  - mean.smcwlt_soil_layers_stag=3
+  - mean.smcwlt_soil_layers_stag=4
+  - mean.vcmx25
+  - mean.Coeff
+  - mean.Zmax
+  - mode.Expon
+  - mean.impervious
+  - mean.elevation
+  - mean.slope
+  - circ_mean.aspect
+
+  
+train_start_date: "2000-01-01"
+train_end_date: "2018-01-01"
+test_start_date: "2018-01-01"
+test_end_date: "2023-01-31"
+
+# Loss of the scenario (Eqs. 5, 6a, 6c, 11a, 11b, 11c): mse | mae_q | mae_qdq | crps_q | crps_dq | crps_qdq
+loss_type: mae_q
+lambda_q: 1.0
+lambda_dq: 1.0
+
+hidden_size: 128
+num_layers: 2
+dropout: 0.2
+learning_rate: 0.001
+grad_clip: 1.0
+
+num_epochs: 100
+steps_per_epoch: 500
+window_days: 30        # T_b, consecutive days after t0 in a batch (Eq. 3)
+spatial_length: 4      # G_b, gauges per batch (Eq. 3)
+warmup_days: 365       # days before t0 that the network is run from a zero state; they carry no loss
+seed: 42
+experiment_name: scoring_rule_multi
+run_dir_base: runs

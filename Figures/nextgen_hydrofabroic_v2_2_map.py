@@ -1,6 +1,6 @@
 """
 CONUS NextGen hydrofabric (v2.2): all flowpaths + USGS gauges, a zoomed box panel,
-and a second row showing one gauged basin under the four training scenarios.
+and a second row showing one gauged basin under the six training scenarios.
 
 Jupyter:
     run_map(gpkg="/path/conus_nextgen.gpkg", big_gauge="01181000")
@@ -29,7 +29,6 @@ plt.rcParams.update({
     "font.serif": ["Times New Roman", "Times", "DejaVu Serif"],
     "mathtext.fontset": "stix",          # Times-style equations
 })
-from matplotlib import font_manager
 
 # ---------------------------------------------------------------- settings
 HF_URL = ("https://communityhydrofabric.s3.us-east-1.amazonaws.com/"
@@ -48,7 +47,7 @@ ZOOM_NAME = "Upper Delaware River, NY"
 BIG_GAUGE = "01181000"
 
 STYLE_CONUS = dict(w_min=0.12, w_max=4.5, g_size=4)
-STYLE_ZOOM = dict(w_min=0.50, w_max=8.0, g_size=60)
+STYLE_ZOOM = dict(w_min=0.50, w_max=8.0, g_size=240)
 STYLE_BASIN = dict(w_min=1.2, w_max=9.0, outlet_size=700, nexus_size=100, nexus_edge=1.2)
 
 CAT_FACE, CAT_EDGE, CAT_LW = "white", "0.30", 0.9
@@ -65,23 +64,20 @@ T0, T1 = "2015-01-01", "2023-01-31"          # averaging window for catchment ru
 TO_MM = 1000.0                               # factor to mm per time step (1000 if output is m; 1 if mm)
 RUNOFF_COL = None                            # None = auto-detect; or set the exact column name
 RUNOFF_KEYS = ("runoff", "q_out", "surface_runoff", "streamflow", "discharge")
-DEPTH_CMAP = plt.get_cmap("RdYlGn")
+DEPTH_CMAP = plt.get_cmap("jet")
 NBINS = 10
-DEPTH_ON_BASELINE = True                     # False = keep the grey lumped Baseline panel
 
+# output-folder key -> panel. Keys are the folder names without "ngen_" (outputs/ngen_<key>).
+# A scenario whose outputs do not exist yet is drawn as a grey panel.
 SCEN = [
-    dict(key="mse", title="Baseline (MSE)", lumped=True,
-         eq=[r"$\tilde{y}_g(t)=\sum_{c\in g}\alpha_c\,y_c(t)$",
-             r"$L_{\mathrm{MSE}}=\frac{1}{N_B}\sum_{(g,t)\in B}\left[\tilde{y}_g(t)-y_g(t)\right]^2$"]),
-    dict(key="fdc", title=r"CRPS-$Q$", lumped=False,
-         eq=[r"$F_{g,t}(x)=\sum_{c\in g}\alpha_c\,\mathbf{1}\{y_c(t)\leq x\}$",
-             r"$L_{Q}=\frac{1}{N_B}\sum_{(g,t)\in B}\mathrm{CRPS}_g(t)$"]),
-    dict(key="rfl", title=r"CRPS-$\Delta Q$", lumped=False,
-         eq=[r"$\Delta y_c(t)=y_c(t)-y_c(t-1)$",
-             r"$L_{\Delta Q}=\frac{1}{N_B}\sum_{(g,t)\in B}\mathrm{CRPS}^{\Delta}_g(t)$"]),
-    dict(key="all", title=r"CRPS-$Q$+$\Delta Q$", lumped=False,
-         eq=[r"$L_{Q+\Delta Q}=\lambda_1 L_{Q}+\lambda_2 L_{\Delta Q}$"]),
+    dict(key="mse", title="MSE", group=0),
+    dict(key="mae_v5", title=r"MAE-$Q$", group=0),
+    dict(key="mae_all_v5", title=r"MAE-$Q$+$\Delta Q$", group=0),
+    dict(key="fdc_v5", title=r"CRPS-$Q$", group=1),
+    dict(key="rfl_v5", title=r"CRPS-$\Delta Q$", group=1),
+    dict(key="all_v5", title=r"CRPS-$Q$+$\Delta Q$", group=1),
 ]
+GROUP_NAMES = ["Aggregate losses", "CRPS-based distributional losses"]
 
 # ---------------------------------------------------------------- data
 def get_gpkg(gpkg):
@@ -166,14 +162,18 @@ def catchment_depths(out_dir):
 
 
 def scenario_depths(gauge_id, keys):
-    """{scenario key: depth table}, from the output folders that hold cat-*.csv (e.g. outputs/ngen_rfl)."""
+    """{scenario key: depth table or None}, from the output folders that hold cat-*.csv (e.g. outputs/ngen_rfl_v5)."""
     folder = os.path.join(GAGE_ROOT, f"gage-{gauge_id}")
     dirs = {os.path.dirname(f) for f in glob.glob(f"{folder}/outputs/**/cat-*.csv", recursive=True)}
-    by_key = {os.path.basename(os.path.normpath(d)).split("_")[-1].lower(): d for d in dirs}
-    missing = [k for k in keys if k not in by_key]
-    if missing:
-        raise FileNotFoundError(f"{gauge_id}: no cat-*.csv outputs for {missing}")
-    return {k: catchment_depths(by_key[k]) for k in keys}
+    by_key = {os.path.basename(os.path.normpath(d)).lower().removeprefix("ngen_"): d for d in dirs}
+    out = {}
+    for k in keys:
+        if k in by_key:
+            out[k] = catchment_depths(by_key[k])
+        else:
+            out[k] = None
+            print(f"[warn] {gauge_id}: no cat-*.csv outputs for '{k}' (panel drawn in grey)")
+    return out
 
 
 # ---------------------------------------------------------------- drawing
@@ -249,8 +249,8 @@ def connect(fig, ax_from, ax_to, x, y0, y1):
 
 
 # ---------------------------------------------------------------- figure
-def run_map(gpkg="conus_nextgen.gpkg", out="conus_hydrofabric_v2.2.png", dpi=400, simplify=100.0,
-            zoom_lonlat=ZOOM_LONLAT, zoom_name=ZOOM_NAME, big_gauge=BIG_GAUGE, show=True):
+def run_map(gpkg="conus_nextgen.gpkg", simplify=100.0, zoom_lonlat=ZOOM_LONLAT, zoom_name=ZOOM_NAME,
+            big_gauge=BIG_GAUGE, show=True):
     gpkg = get_gpkg(gpkg)
     lyr_div, lyr_fp = pick_layer(gpkg, "divides"), pick_layer(gpkg, "flowpaths", "flowlines")
     order_col = order_column(pyogrio.read_info(gpkg, layer=lyr_fp)["fields"])
@@ -305,13 +305,11 @@ def run_map(gpkg="conus_nextgen.gpkg", out="conus_hydrofabric_v2.2.png", dpi=400
     add_scalebar(axz, int(round((zx1 - zx0) / 3e4)) * 10 or 10, 0.70, 0.04)
     n_cat, n_g = len(div_z), len(g_z)
     ratio = f"1 gauge per {n_cat / n_g:,.0f} catchments" if n_g else "no gauges"
-    # axz.text(0.5, -0.03, zoom_name, transform=axz.transAxes, ha="center", va="top",
-    #          fontsize=FS_ZOOM_TITLE + 2, fontweight="bold")
     axz.text(0.5, -0.10, f"{n_cat:,} catchments · {n_g:,} USGS gauges\n({ratio})", transform=axz.transAxes,
              ha="center", va="top", fontsize=FS_ZOOM_TITLE, fontweight="bold", linespacing=1.4)
     connect(fig, ax, axz, zx1, zy0, zy1)
 
-    # ---------- second row: one basin, four scenarios ----------
+    # ---------- second row: one basin, six scenarios ----------
     if big_gauge:
         div_b, fp_b, nex_b = load_basin(big_gauge, order_col)
         basin = div_b.geometry.union_all() if hasattr(div_b.geometry, "union_all") else div_b.geometry.unary_union
@@ -325,25 +323,33 @@ def run_map(gpkg="conus_nextgen.gpkg", out="conus_hydrofabric_v2.2.png", dpi=400
         bmin, bmax = int(ob.min()), int(ob.max())
         B = STYLE_BASIN
 
-        # runoff depth per catchment and scenario, one shared discrete colour scale
+        # mean runoff depth per catchment and scenario, one shared discrete colour scale
         depths = scenario_depths(big_gauge, [sc["key"] for sc in SCEN])
-        allv = pd.concat([d["depth"] for d in depths.values()])
+        allv = pd.concat([d["depth"] for d in depths.values() if d is not None])
         levels = np.linspace(np.nanpercentile(allv, 2), np.nanpercentile(allv, 98), NBINS + 1)
         norm = BoundaryNorm(levels, DEPTH_CMAP.N, extend="both")
 
-        right, left, gap = pos.x1 + 0.03 + pw, 0.01, 0.025
-        cw = (right - left - 3 * gap) / 4
+        right, left, gap = pos.x1 + 0.03 + pw - 0.03, 0.01, 0.012       # leaves room for the colorbar
+        cw = (right - left - 5 * gap) / 6
         asp = (qy1 - qy0) / (qx1 - qx0) * fw / fh
         ch = min(cw * asp, 0.60)
-        cw_used, row_top = ch / asp, -0.03
+        cw_used, row_top = ch / asp, -0.07
+
+        for g, name in enumerate(GROUP_NAMES):                          # headers over a-c and d-f
+            xa = left + 3 * g * (cw + gap)
+            xb = left + (3 * g + 2) * (cw + gap) + cw
+            fig.text((xa + xb) / 2, row_top + 0.057, name, ha="center", va="bottom",
+                     fontsize=FS_COL_TITLE + 3, fontweight="bold")
+            fig.add_artist(plt.Line2D([xa, xb], [row_top + 0.052] * 2, color="k", lw=2.0))
 
         for k, sc in enumerate(SCEN):
             x_k = left + k * (cw + gap) + (cw - cw_used) / 2
             axb = map_axes(fig, [x_k, row_top - ch, cw_used, ch], frame_lw=2.0)
-            if sc["lumped"] and not DEPTH_ON_BASELINE:
+            dep = depths[sc["key"]]
+            if dep is None:
                 axb.add_collection(PolyCollection(basin_ring, facecolor=LUMP_FACE, edgecolor="none", zorder=1))
             else:
-                v = div_b[["divide_id"]].merge(depths[sc["key"]], on="divide_id", how="left")["depth"].values
+                v = div_b[["divide_id"]].merge(dep, on="divide_id", how="left")["depth"].values
                 r, rv = rings_with_values(div_b.geometry.values, v)
                 fc = [DEPTH_CMAP(norm(x)) if np.isfinite(x) else (0.83, 0.83, 0.83, 1) for x in rv]
                 axb.add_collection(PolyCollection(r, facecolor=fc, edgecolor=CAT_EDGE,
@@ -359,43 +365,31 @@ def run_map(gpkg="conus_nextgen.gpkg", out="conus_hydrofabric_v2.2.png", dpi=400
                                edgecolors="k", linewidths=1.2, zorder=85)
             axb.set_xlim(qx0, qx1); axb.set_ylim(qy0, qy1)
             axb.set_title(f"{chr(97 + k)}) {sc['title']}", fontsize=FS_COL_TITLE + 3, fontweight="bold", pad=12)
-            axb.text(0.5, -0.04, "\n".join(sc["eq"]), transform=axb.transAxes, ha="center", va="top",
-                     fontsize=30, linespacing=2.0)
 
-            if k == 0:                                  # hydrofabric legend: first panel only
-                axb.legend(handles=[
-                    Patch(facecolor=CAT_FACE, edgecolor=CAT_EDGE, linewidth=1.5, label="Catchment"),
-                    Line2D([0], [0], color=order_color(bmax, bmin, bmax), lw=5, label="Flowpath"),
-                    Line2D([0], [0], marker="o", ls="none", markersize=11, markerfacecolor=NEXUS_FACE,
-                           markeredgecolor=NEXUS_EDGE, markeredgewidth=1.2, label="Nexus"),
-                    Line2D([0], [0], marker="*", ls="none", markersize=22, markerfacecolor=GAUGE_COLOR,
-                           markeredgecolor="k", markeredgewidth=1.0, label="USGS gauge"),
-                ], loc="upper right", frameon=0, framealpha=0.95, edgecolor="0.6",
-                    fontsize=FS_COL_TEXT - 4, handlelength=1.8, borderpad=0.6).set_zorder(100)
+        # hydrofabric legend, once, under the row on the left
+        fig.legend(handles=[
+            Patch(facecolor=CAT_FACE, edgecolor=CAT_EDGE, linewidth=1.5, label="Catchment"),
+            Line2D([0], [0], color=order_color(bmax, bmin, bmax), lw=5, label="Flowpath"),
+            Line2D([0], [0], marker="o", ls="none", markersize=11, markerfacecolor=NEXUS_FACE,
+                   markeredgecolor=NEXUS_EDGE, markeredgewidth=1.2, label="Nexus"),
+            Line2D([0], [0], marker="*", ls="none", markersize=22, markerfacecolor=GAUGE_COLOR,
+                   markeredgecolor="k", markeredgewidth=1.0, label=r"USGS gauge, $y_g(t)$"),
+        ], loc="upper left", bbox_to_anchor=(left, row_top - ch - 0.03), ncol=4, frameon=False,
+            fontsize=FS_COL_TEXT+5, handlelength=1.8, columnspacing=2.5)
 
-        # runoff-depth colorbar, right of the last panel
+        # mean runoff-depth colorbar (vertical), right of the last panel
         cax = fig.add_axes([x_k + cw_used + 0.008, row_top - ch, 0.008, ch])
         cb = fig.colorbar(plt.cm.ScalarMappable(norm=norm, cmap=DEPTH_CMAP), cax=cax, extend="both",
                           ticks=levels[::2])
         cb.set_ticklabels([f"{x:.1f}" for x in levels[::2]])
-        cb.ax.tick_params(labelsize=FS_COL_TEXT - 4)
+        cb.ax.tick_params(labelsize=FS_COL_TEXT)
         cb.set_label("Runoff depth (mm day$^{-1}$)", fontsize=FS_COL_TEXT)
 
-        n_nex = len(nex_b) if nex_b is not None else 0
-        # fig.text(left, row_top + 0.035,
-        #          f"USGS {big_gauge}: {len(div_b):,} catchments · {len(fp_b):,} flowpaths · "
-        #          f"{n_nex:,} nexuses upstream of one gauge",
-        #          ha="left", va="bottom", fontsize=FS_COL_TITLE, fontweight="bold")
-
-    fig.savefig(out, dpi=dpi, bbox_inches="tight", facecolor="white")
-    print(f"[saved] {out}")
     plt.show() if show else plt.close(fig)
     return fig, ax
 
 
-run_map(gpkg="/path/with/space/conus_nextgen.gpkg", big_gauge="01181000")
-
-
+fig, ax = run_map(gpkg="/path/with/space/conus_nextgen.gpkg", big_gauge="01181000")
 
 
 
