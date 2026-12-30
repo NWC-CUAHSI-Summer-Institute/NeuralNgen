@@ -19,9 +19,19 @@ python -m neuralngen.distributed predict demo/case.json "$MODEL" demo/direct
 
 The tiny example uses moving storms, an invented rainfall reservoir and three reaches. Four days of spin-up precede four weeks of training and two separate one-week holdouts. The geometry is schematic. The run exercises optimization and deployment with only 36 updates. Expect poor scores with so few updates. For a longer recovery experiment see [Verification](#verification).
 
-Check `demo/run/study.json` for network geometry, gauge faces, areas, dates, training signature and software versions. Monitor `history.csv` for training and validation loss, gradient clipping, validation median NSE, update count and maximum hourly volume residual. Check `validation_history.csv` for NSE and volume bias at every gauge and epoch. An improving regional median can hide a dry basin. `best.json` points to the best **validation** epoch. Each improvement gets a deployable directory containing `config.yml`, weights, the OWP scaler layout and validation CSVs.
+Check `demo/run/study.json` for the network, gauge faces, contributing areas, clock, residual scales, training signature and software versions. Training prints an epoch start and one JSON summary per completed epoch. Redirected logs report training windows and validation groups at the first boundary after five minutes since the last report.
 
-Use `--epochs 1` for a short plumbing test. To continue an interrupted run, repeat the train command with `--resume`. The epoch count is the total target. The trainer recovers the last committed epoch from `latest.pt` and repeats any unfinished pass. Keep one writer per directory. Use the same software, CPU settings, training data, network and split boundaries for reproducibility. Keep the selected epoch directory intact. On resume the trainer can rebuild missing validation tables from the checkpoint. Switching numerical backends can change the final digits of these results. Changing test values does not change the fit signature.
+| File | Interpretation |
+| --- | --- |
+| `history.csv` | One row per epoch. Track `mean_loss` within one optimizer stage. Compare `frozen_train_loss` and `validation_loss` at the same weights with dropout off and the same gauge denominators. The online trace can use a different scale. `training_seconds` and `validation_seconds` separate fitting and replay cost. |
+| `fitting_history.csv` | Gauge scores over fitting dates using the weights at the end of the epoch. The trainer collects these predictions while it initializes validation, reusing the same channel solves. |
+| `validation_history.csv` | Gauge scores on later dates. Look for individual water volume errors even when the median signed bias is near zero. |
+| `epoch-NNN/` | Every completed epoch retains OWP weights, scalers, configuration and a checksummed selection record. Each new validation minimum also retains hourly predictions, gauge metrics and divide totals. |
+| `best.json` | Path to the earliest epoch with minimum validation loss. The regional verification scripts check it against the recorded losses and saved weights. |
+
+`passed_gauges` counts gauges satisfying both hourly NSE ≥ 0.5 and absolute volume bias ≤ 25% over the same interval. The `frozen_train_` prefix denotes the fitting dates. `frozen_train_zero_divide_pct` counts zero-runoff divide-hours as a percentage of all fitting divide-hours. `frozen_train_zero_network_pct` counts network-hours with all divides at zero. Both include dry weather and hours with missing discharge.
+
+Use `--epochs 1` for a short plumbing test. To continue an interrupted run, repeat the train command with `--resume`. The epoch count is the total target. The trainer recovers the last committed epoch from `latest.pt` and repeats any unfinished pass. Keep one writer per directory. Use the same software, CPU settings, training data, network and split boundaries for reproducibility. Keep the selected epoch directory intact. On resume the trainer can rebuild missing validation tables from the checkpoint. Switching numerical backends can change the final digits of these results. Changing test values does not change the fit signature. Recipe 9 records a separate optimizer signature. Older OWP bundles remain readable and their original case signatures can still be verified. Start a new directory when switching recipes. To resume a version 8 optimizer, use the matching version 8 code.
 
 The local `selection.json` carries the first permissible test hour. The CLI and Python evaluation of a locally loaded model reject a test period overlapping this model's fitting or selection dates. Newly selected bundles include a checksum over selection metadata, model parameters and scalers to help detect accidental file swaps. Earlier exports may lack that checksum. Check that cutoff independently for third-party bundles and keep the metadata with local ones. Training never uses a test score to select weights. Run `test` after selecting the model. The metrics include per-location valid hour counts, NSE, RMSE, volume bias in percent, peak bias and peak lag. A positive bias means overprediction. Volume bias uses net observed flow and is undefined for a nonpositive net total or one indistinguishable from zero at floating-point precision. Lag is positive for a late peak and is omitted for incomplete or tied records. Missing or constant observations have undefined NSE. The median includes only defined scores.
 
@@ -36,9 +46,167 @@ Use `/data/ngen` for NextGen datasets on the GB10. Give each watershed its own d
 | `/data/ngen/carmel/inputs/case.json` | Training case with relative references to the subset, forcing and observations |
 | `/data/ngen/carmel/` | USGS observations, raw USGS and AORC caches, earlier trial and storm replay inputs |
 | `/data/ngen/arroyo_seco/inputs/case.json` | Arroyo Seco near Pasadena, USGS 11098000 |
+| `/data/ngen/coastal/<gauge>/inputs/case.json` | Additional California watersheds with a shared weather cache in `coastal/aorc/` |
+| `/data/ngen/owp_snow/<gauge>/case.json` | CAMELS benchmark with local network and terrain files and references to external weather and discharge |
+| `/data/ngen/regional/<gauge>/inputs/case.json` | Original 60 training and 20 reserve watersheds |
+| `/data/ngen/regional_additional/<gauge>/inputs/case.json` | 30 additional CAMELS watersheds with spatially varying hourly AORC |
 | `/data/ngen/ngiab/hydrofabric/` | Standalone NGIAB download and graph cache |
 
 The local NGIAB preprocessor reads `/data/ngen` from `~/.ngiab/preprocessor` for named subsets. Its cache at `~/.ngiab/hydrofabric` links to the separate NGIAB cache above. The cached v2.2 GeoPackage initially links to the national file. NGIAB can replace its own link during a download. Check the selected version before comparing results. The Carmel preparation script reads the national file directly. Old paths under `runs/carmel` and `/data/hydrofabric` remain available through links. The shared CAMELS and HydroSHEDS source collections stay at their existing paths.
+
+### Allocated storage on the GB10
+
+The [directory inventory](../development_logs_and_review/verification/ngiab_additional/storage.csv) records allocated bytes on 2026-12-29 at 05:55 UTC. Both regional columns contribute to the NextGen total. The two regional collections share 13.84 GiB of AORC files through hard links. The inventory counts those files once under `regional/`.
+
+| File group | All of `/data/ngen` (GiB) | `regional/` (GiB) | `regional_additional/` (GiB) |
+|---|---:|---:|---:|
+| Hydrofabric, subsets, terrain and network files | 4.7902 | 0.0349 | 0.0224 |
+| Shared and individual NOAA AORC caches | 57.6767 | 35.9422 | 17.6915 |
+| Weather series for each divide, including original and aligned files | 5.4117 | 2.8376 | 2.2747 |
+| USGS downloads, hourly observations and metadata | 1.2763 | 0.7327 | 0.2940 |
+| Case definitions, summaries and remaining directory blocks | 0.0023 | 0.0010 | 0.0005 |
+| **Total** | **69.16** | **39.55** | **20.28** |
+
+The volume hosting `/data` and the home directory had 311.87 GiB available at the snapshot. The [earlier inventory](../development_logs_and_review/verification/ngiab_regional/storage.csv) and [station breakdown](../development_logs_and_review/verification/ngiab_regional/regional_storage.csv) describe the original regional collection.
+
+| Other location | Allocated GiB | Scope |
+|---|---:|---|
+| `/data/CAMELS_US/hourly` | 89.78 | Shared weather and gauge archive for the CAMELS experiments |
+| `/data/CAMELS_US/15min` | 30.34 | Preliminary coverage screening |
+| `/data/CAMELS_US` | 122.47 | Parent of both rows above, including attributes and basin lists |
+| `/data/hydrosheds` | 273.93 | Separate source archive. This collection uses v2.2 hydrofabric terrain |
+| `~/NeuralNgen/runs` | 13.64 | Model outputs, logs, scratch data and preparation environments |
+
+The two default inventory roots, `/data/ngen` and `/data/CAMELS_US/hourly`, total **158.94 GiB**. Counting the complete CAMELS tree once instead gives **191.63 GiB**. Adding HydroSHEDS brings the three data trees to **465.56 GiB**. Training outputs are separate from these figures.
+
+The [inventory script](../scripts/ngen_inventory.py) sums allocated 512-byte blocks, including directories. It counts hard links once, skips symbolic link targets and reports GiB as bytes divided by 2³⁰. A dot denotes root-level files and directory blocks. Totals include cached data and staging directories. A case count includes published case files only. One case can contain several gauges. For an exact comparison with `du`, measure between writes.
+
+```sh
+python scripts/ngen_inventory.py
+python scripts/ngen_inventory.py --csv
+python scripts/ngen_inventory.py --csv /data/ngen/regional
+du -s -B1 /data/ngen /data/CAMELS_US/hourly
+df -h /data
+```
+
+### Each NGIAB case represents one upstream network
+
+The [station registry](../configs/ngiab_regional/stations.csv) fixes the outlet and role of each of the original 80 regional watersheds. Read the eight-digit USGS identifiers as text. The [selection ledger](../development_logs_and_review/verification/ngiab_regional/selection.md) accounts for all 507 candidates, including sites screened out before retrieval. The reserve gauges stay separate from fitting, scaling, checkpoint selection and method development. The [collection audit](../development_logs_and_review/verification/ngiab_regional/README.md) reports discharge coverage by period and includes commands to reproduce the weather and streamflow checks.
+
+| Under `/data/ngen/regional/` | Contents |
+|---|---|
+| `aorc/<year>.zarr/` | Shared NOAA AORC v1.1 chunks for the needed tiles, variables and hours |
+| `<gauge>/raw_usgs/*.json.gz` | Compressed USGS continuous discharge responses |
+| `<gauge>/observations.json` | Query URLs, response checksums, series identifier, counts, gaps and CSV checksum |
+| `<gauge>/observations.csv` | Hourly observations at the registered outlet in m³/s, with blanks for incomplete hours |
+| `<gauge>/inputs/<gauge>.gpkg` | NGIAB subset of the national v2.2 fabric, including divide terrain, reach mapping and gauge crosswalk |
+| `<gauge>/inputs/aorc_hour_ending.nc` | Original precipitation and temperature averages by divide, including the final accumulation endpoint |
+| `<gauge>/inputs/forcings.nc` | Aligned precipitation and temperature used by NeuralNgen |
+| `<gauge>/inputs/case.json` | Published case with relative paths, terrain transforms, outlet and calendar |
+| `inventory.csv` | Verified divide counts, areas, terminal faces, crosswalk distances and discharge coverage |
+| `manifest.json` | USGS ID to case path, grouped under `train` and `reserve` after the entire registry passes verification |
+
+The regional cases follow the Carmel and Arroyo Seco workflow. The [preparation adapter](../scripts/prepare_carmel.py) uses the local NGIAB data preprocessor at revision `684e173` for GeoPackage subsetting, fractional grid cell coverage and weather aggregation. Each divide has its own hourly precipitation, air temperature, mean elevation and mean slope. The same raw weather tile can serve several divides or watersheds.
+
+For the interval beginning at UTC hour *t*, precipitation is the accumulation ending at *t* + 1 hour and temperature is the value at *t*. The [discharge adapter](../scripts/carmel_observations.py) averages the four quarter-hour readings at minutes 00, 15, 30 and 45 from USGS parameter 00060, statistic 00011. It accepts approved, unqualified, finite, nonnegative readings and converts ft³/s to m³/s. Missing samples leave an empty hour. All 50,400 weather hours remain in the case.
+
+| UTC partition | Start inclusive | End exclusive | Hours |
+|---|---|---|---:|
+| State initialization | 2018-09-01 | 2018-10-01 | 720 |
+| Fitting dates | 2018-10-01 | 2022-10-01 | 35,064 |
+| Validation dates | 2022-10-01 | 2023-10-01 | 8,760 |
+| Test dates | 2023-10-01 | 2024-06-01 | 5,856 |
+
+A station's role applies to every date in its record. The fitting, validation and test partitions each require at least 80% usable gauge hours and variation in discharge. Verification compares every aligned weather value with the original divide series. It checks the gauge crosswalk, upstream closure, polygon areas, outlet, station location and the production data reader. Mapped drainage area must agree with USGS within 5%. A shared divide, reach or nexus with an existing case blocks publication of the regional manifest. The same check applies between new networks, together with a polygon overlap check.
+
+The [v11 benchmark](../development_logs_and_review/verification/regional_v11_result/README.md) uses a different calendar and CAMELS basin-average weather. Its existing `/data/ngen/owp_snow/manifest.json` retains its original assignments. Keep the two collections separate when comparing training results.
+
+### Collection can resume from the local cache
+
+Run from the NeuralNgen root on the GB10. The existing preparation environment includes the geospatial dependencies. Use one writer per collection. The optional `weather` task can prepare the NOAA inputs first during a USGS cooldown.
+
+```sh
+export PYTHONPATH="$PWD/src:$HOME/NGIAB_data_preprocess/modules"
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
+PREP=runs/carmel/prep-env/bin/python
+"$PREP" scripts/prepare_regional_ngiab.py all
+```
+
+The [collector](../scripts/prepare_regional_ngiab.py) reuses the raw cache and skips published cases. Temporary weather under `<gauge>/.pending/` stays outside the published inventory. After HTTP 429, all workers honor the USGS retry interval and then space requests at least 25 seconds apart. Use a single registered gauge ID in place of `all` to complete one missing case. A complete run checks the collection before publishing the manifest. To repeat those checks offline and refresh the inventory, run the following command in the same shell.
+
+```sh
+"$PREP" scripts/prepare_regional_ngiab.py verify
+```
+
+### The 30 additional CAMELS watersheds have a separate registry
+
+The [additional registry](../configs/ngiab_additional/stations.csv) covers 3,345 divides in 17 states. It uses the same weather variables, terrain fields, UTC periods and discharge checks. All 30 cases appear under `unassigned` in `/data/ngen/regional_additional/manifest.json`. The expanded run assigns all 30 to training in its own split. The original launcher continues to use the 60 training and 20 reserve watersheds.
+
+Five gauges use [explicit spatial mappings](../configs/ngiab_additional/spatial.csv). At each junction the selected upstream reach matches the CAMELS OWP drainage area and contains the station point in its terminal divide. The [collection report](../development_logs_and_review/verification/ngiab_additional/README.md) explains the checks and links the station tables. The same preparation environment supports an offline verification.
+
+```sh
+"$PREP" scripts/prepare_additional_ngiab.py verify
+"$PREP" development_logs_and_review/verification/ngiab_additional/audit.py
+```
+
+## Train the 90 NGIAB watersheds
+
+The [expanded split](../configs/ngiab_regional_v2/split.json) preserves the 60 original training IDs in order and appends all 30 gauges from the additional collection. The same 20 reserve IDs stay in their original order. The [launcher](../scripts/train_ngiab_expanded.py) checks the two registries and manifests, then creates `runs/ngiab_regional_v2.inputs/` with a combined station list, a manifest and links to the data under `/data/ngen`. The regional reader verifies network disjointness across all 110 watersheds before loading source time series.
+
+| Group | Watersheds | Contributing catchments |
+|---|---:|---:|
+| Original training group | 60 | 2,888 |
+| Additional training group | 30 | 3,345 |
+| **Training total** | **90** | **6,233** |
+| Spatial reserve | 20 | 951 |
+
+Start a detached session on the GB10 from any active Python environment.
+
+```sh
+cd ~/NeuralNgen
+tmux new-session -d -s ngiab-v2 -c "$PWD" 'bash scripts/run_ngiab_expanded.sh'
+tail -F runs/ngiab_regional_v2.log
+```
+
+The run initializes a fresh model and estimates its scalers from the expanded training set. The [regional training procedure](#train-the-60-ngiab-watersheds) uses 14 chronological passes with persistent LSTM state and routed residual loss. Each pass contains 209 windows. Validation on the 90 source gauges after passes 7, 10 and 14 determines the export for frozen scoring on the 20 reserve gauges. These gauges were also evaluated in the original experiment.
+
+The launcher uses CUDA for training and routing. To prepare only the channel responses, run `bash scripts/run_ngiab_expanded.sh --prepare` before fitting. This command writes `runs/ngiab_regional_v2.prepare.log` and `.prepare.status`. The training command reuses the saved responses and computes any that remain. A message reporting zero passes after preparation means that fitting starts at pass 1.
+
+Ctrl+C closes the log viewer. Check `cat runs/ngiab_regional_v2.status` for `running` or the exit code. After an interruption, repeat the launch command once the session ends. Keep `runs/ngiab_regional_v2.inputs/` and `runs/ngiab_regional_v2.split.json` beside `runs/ngiab_regional_v2/`. The run directory contains `passes.csv` after the first completed pass, `best.json` after model selection and `holdout/summary.csv` after scoring.
+
+## Train the 60 NGIAB watersheds
+
+The [completed experiment](../development_logs_and_review/verification/ngiab_result/README.md) selected the third export at pass 14. The [repository review](../development_logs_and_review/regional_release_review.md) records the 93-file snapshot and verification commands. Regional scripts use Python 3.10 or newer. The reviewed environment used Python 3.10.20.
+
+On the GB10 the [launcher](../scripts/run_ngiab_regional.sh) uses `~/miniconda3/envs/neuralhydrology/bin/python` and CUDA. It reads `/data/ngen/regional/manifest.json` and writes to `runs/ngiab_regional_v1/`. Start a detached session from any active Python environment.
+
+```sh
+cd ~/NeuralNgen
+tmux new-session -d -s ngiab-v1 -c "$PWD" 'bash scripts/run_ngiab_regional.sh'
+tail -F runs/ngiab_regional_v1.log
+```
+
+Ctrl+C closes the log viewer. The detached session survives logout. Use `cat runs/ngiab_regional_v1.status` to check for `running` or an exit code. After an interruption, repeat the launch command once the previous session has ended. The workflow resumes at the last complete channel calibration or training pass. Keep `runs/ngiab_regional_v1.split.json` with the run. If results already exist, the launcher checks the inputs and output files and prints the saved summary.
+
+The [training script](../scripts/train_ngiab_regional.py) applies the [v11 procedure](#each-pass-preserves-the-full-weather-history) to a fresh model with 60 source networks and 2,888 divides. Each divide has its own precipitation, air temperature, elevation and slope. The [registry](../configs/ngiab_regional/stations.csv) maps USGS identifiers to the `wb-` or `nex-` outlets used in the training diagnostics. The launcher checks the station order, split and network identifiers before loading source time series.
+
+1. The GPU estimates separate hydraulic travel responses at three runoff rates for each network. The launcher reuses completed responses in `latest.pt`. A message reporting zero completed passes after preparation means that fitting begins at pass 1.
+2. Each of 14 chronological passes starts in September 2018 with 720 hours of state initialization. All 2,888 hidden and cell states advance continuously through the fitting dates from October 2018 through September 2022. Each pass has 209 updates with 167 or 168 target hours and 336 hours of preceding context. Missing labels mask the residual while weather continues to update state. The loss uses normalized routed gauge residuals only.
+3. Frozen nonlinear routing after passes 7, 10 and 14 scores the 60 source gauges in water year 2023. Selection first maximizes the count with hourly NSE at least 0.50 and absolute volume bias at most 25%. Higher median NSE and then lower median absolute bias break ties. `best.json` identifies the selected export. `handoff.json` lists the model, scaler and configuration.
+4. The selected export runs once on the 20 spatial reserves, covering 951 divides. In `holdout/summary.csv` all rows withhold space. The `test` row also withholds time from October 2023 through May 2024. The [output guide](#the-output-records-each-decision) describes the diagnostic files shared with the CAMELS workflow.
+
+For a new installation, the normal launch handles hydraulic preparation automatically. To precompute only the training responses before the first fit, use `bash scripts/run_ngiab_regional.sh --prepare`. That command writes a separate `.prepare.log` and `.prepare.status`.
+
+### The OWP BMI advances a single divide
+
+The [OWP report](../development_logs_and_review/regional_training_report.pdf) gives the host variable map in Section 4. The [transfer checks](../development_logs_and_review/verification/ngiab_handoff/README.md) compare the selected export with NOAA-OWP LSTM and the Python-enabled NextGen executable. The tested flow of data is as follows.
+
+1. The NGIAB preprocessor supplies the network, terrain and area-weighted weather. NeuralNgen aligns each precipitation accumulation ending at the next hour with temperature at the start of this hour. The case reader checks the UTC hour-start marker, parameter 00060, discharge units and observation period. Fitting and validation each require at least 80% coverage and two distinct finite values.
+2. Copy `config.yml`, `model_epoch003.pt` and `train_data/train_data_scaler.yml` from `runs/ngiab_regional_v1/epoch-003/`. Keep the original run intact. Set `run_dir` in the copy to the directory visible inside the receiving host. Replace the NGIAB default ensemble in each divide YAML with a one-element `train_cfg_file` list pointing to that copy. Supply local `area_sqkm`, `elev_mean` in meters and `slope_mean` in m/km.
+3. NextGen loads `lstm.bmi_lstm.bmi_LSTM` through `bmi_python`. The official BMI advertises eight weather fields. The selected LSTM reads precipitation and temperature plus the two terrain values. The NeuralNgen `CatchmentBMI` advertises two weather fields. Each divide retains a separate hidden and cell state across hourly calls.
+4. Use `land_surface_water__runoff_depth` in meters for the NextGen main output. Multiplying by local area in square meters and dividing by 3,600 seconds gives the same lateral flow as the BMI flux in m³/s. Supply the contribution once to the receiving router.
+
+The numerical comparison covered 336 hours with the official OWP model on 2,888 divides and native NextGen using hourly CSV on 15 divides. The receiving installation still needs a check of the NGIAB image, NetCDF clock, routed hydrographs and coupled restart. The [reviewed model digest](../development_logs_and_review/verification/lockdown/README.md) identifies the original weights and scaler.
 
 ## Train with the CAMELS basin weather
 
@@ -79,6 +247,110 @@ done
 ```
 
 To replace basin weather with spatially varying meteorology later, replace `camels_hourly` with the per-divide `forcings` and gauge `observations` files described below. Keep the same sites and scoring periods for a controlled comparison.
+
+## Launch the persistent OWP regional run (v11)
+
+Use the GB10 with the prepared station cases in `/data/ngen/owp_snow/manifest.json`, the CAMELS hourly AORC and NLDAS archives, and the neuralhydrology environment with PyTorch, CUDA bindings and netCDF4. The [v11 launcher](../scripts/run_owp_regional.sh) runs a single regional fit and then evaluates the selected checkpoint on the original 26 spatial holdouts. The [CAMELS appendix](../development_logs_and_review/regional_training_report.md) describes the checks on source data.
+
+```sh
+cd ~/NeuralNgen
+tmux new-session -d -s owp-v11 -c "$PWD" 'bash scripts/run_owp_regional.sh'
+tail -F runs/owp_snow_distributed_v11.log
+```
+
+The session survives logout. Ctrl+C stops the log viewer. Read `runs/owp_snow_distributed_v11.status` for `running` or the exit code. A zero exit indicates that training and scoring completed or previously saved results passed verification. Check skill in the score tables.
+
+### Each pass preserves the full weather history
+
+The 41 disjoint source networks have 2,348 divides. Each one receives its basin's hourly precipitation (mm/h) and temperature (K) and its own elevation (m) and slope (m/km). Source initialization begins October 1, 2000 UTC. Fitting spans October 2001 through September 2011. Gaps in the added AORC history use the corresponding station, variable and UTC hour from NLDAS. The replacement ledger is in the source metadata. The affected discharge labels are masked.
+
+Training carries each divide's hidden and cell states forward through all weather, including hours without labels. Each of 14 passes resets at the archive start. Each optimization step covers the next 167 or 168 target hours at all 41 gauges, with 336 preceding hours included in backpropagation. The retained state advances one stride. This overlap allows earlier runoff to influence current observations without advancing the history twice.
+
+Before fitting, the GPU estimates a separate travel response for each divide at three background runoff rates using the channel equations. Every update compares routed estimates to observations in depth units. The loss is the gauge mean of squared hourly residuals normalized by each station's fitting standard deviation plus 0.05 mm/h. Gauge counts use valid fitting hours only. Frozen evaluations at passes 7, 10 and 14 run the complete nonlinear channel from the archive start, with adaptive internal steps of at most two minutes. WY2012 selects by the number of gauges with hourly NSE at least 0.50 and absolute volume bias at most 25%, then by higher median NSE, then by lower median absolute bias. Exact ties retain the earlier pass.
+
+### The output records each decision
+
+Inspect these files in `runs/owp_snow_distributed_v11/`.
+
+| File | Interpretation |
+| --- | --- |
+| `travel_response.csv` | Coverage and timing diagnostics for each calibrated hydraulic response. |
+| `passes.csv`, `training_signal-*.csv` | Optimizer counts, clipping and divide access to supervision during each chronological pass. |
+| `history.csv`, `fitting_history.csv`, `validation_history.csv` | Three frozen evaluations and individual source scores. Evaluation numbers 1, 2 and 3 correspond to passes 7, 10 and 14. |
+| `best.json`, `handoff.json` | Selection, exact local model files, transforms, feature units and model digest. |
+| `transfer_check.csv` | Two synthetic 336-hour checks for the receiving OWP implementation. Each row gives weather, terrain, expected local depth and lateral discharge. |
+| `source_audit.csv`, `review_divides.csv` | Source area summaries and local runoff requiring review, including persistent dry-weather flow and sparse responses. |
+| `holdout/summary.csv`, `holdout/metrics.csv`, `holdout/provenance.json` | Frozen results, station diagnostics and scoring fingerprints. Every row withholds space. The test row also withholds WY2013. |
+
+In both per-gauge histories, `direct_nse`, `direct_volume_bias_pct` and `direct_rmse_m3s` compare the sum of upstream lateral inflows to the measured discharge. The unprefixed scores include channel transport. The direct and routed `correlation_lag_h` columns maximize correlation across integer offsets from −24 to +24 hours using the same observed hours for every offset. Positive lag means a late prediction. A blank means insufficient common samples or no variation. Check for a near-zero direct lag followed by a substantial positive routed lag. A consistent pattern can indicate travel in the learned response. The timing scores are diagnostic. The joint selection rule uses the routed observations and forecasts on their original clocks.
+
+If a process exits early, run the same tmux command once the old session has ended. Keep the run, the adjacent `.split.json` and the original files in place. Completed hydraulic response estimates and optimizer passes resume from `latest.pt`. An interrupted frozen evaluation repeats with its saved parameters. A completed run verifies the input inventory and the stored results before printing the summary. A mismatch stops the workflow.
+
+Before delivery, examine the flagged divides and test the selected OWP bundle with the receiving router. Use the local depth in mm/h before channel travel. Preserve the scaler and configuration accompanying the weights, including the absolute `run_dir` expected by the OWP reader. Keep a separate pair of recurrent states per divide. The channel projection stays in the training system.
+
+### The OWP handoff includes a numerical check
+
+Copy the three inference files listed in `handoff.json` to a new directory, retaining the `train_data/` subdirectory. In the **copy** set `run_dir` in `config.yml` to the absolute path of the receiving directory. The upstream BMI resolves the weight and scaler files from that path. Preserve the training run in place for subsequent verification.
+
+Use `transfer_check.csv` independently of the channel. For each site initialize both states to zero once, supply the listed elevation, slope and area, then step hourly in increasing `hour` order. `APCP_surface` is in mm/h and `TMP_2maboveground` is in K. A storm spans hours 162 through 173. Do not reset at the weekly boundary. Compare the BMI runoff depth in metres multiplied by 1,000 to `local_runoff_mm_h`, and compare the volume flux in m³/s to `lateral_m3_s`. The two histories are synthetic. Matching them establishes numerical compatibility for these inputs. The [transfer test](../development_logs_and_review/verification/regional_trials/transfer_bmi.py) exercises an independent copy at a new path.
+
+## Repeat the historical OWP pilot (v9)
+
+The [pilot](../scripts/verify_owp_snow_pilot.py) trains on eight of the historical OWP fitting gauges only. Each training epoch spans 52 weeks with a 31-day initialization. The next 26 weeks at these stations determine the selected weights. Four other stations from the original source pool supply a spatial check on the same 26 weeks and a second check over the subsequent 26 weeks. Recurrent states and channel storage carry across the boundary. Their terrain, weather, observations and statistics are excluded from optimization and epoch selection. This is a development comparison. The 26 original spatial holdouts remain available for a separate assessment.
+
+On the GB10, use the existing `/data/ngen/owp_snow/manifest.json` and an unused directory. The experiment uses nine inexpensive initialization passes and three routed epochs. The initial checkpoint contains the initialized weights and an empty routed optimizer. An interruption during initialization repeats the nine passes. Later restarts resume at the last committed routed epoch. An interrupted comparison repeats the short seeded lumped fit. Completed probe results are protected against overwriting.
+
+```sh
+PYTHONPATH=src python -u scripts/verify_owp_snow_pilot.py runs/owp_snow_pilot
+```
+
+The pilot calls `train(..., pretrain=True)`. It first learns a signed depth at each divide using only the fitting period. For each gauge, the predicted depth equals the sum of these local depths multiplied by their fractions of upstream area. A divide above two nested gauges contributes to each with its own area fraction. The squared residual uses the pooled standard deviation of valid fitting depths. This first stage omits channel storage and travel time. Its linear output keeps a gradient even when an initial value is negative. The loss history for these passes is in `fit/study.json` under `initialization_history`.
+
+Routed optimization starts with a fresh Adam optimizer and one tenth of the standard learning rate. Every channel receives nonnegative local runoff. Both optimization stages use squared errors divided by the variance of pooled fitting depths. The routed residual is calculated at the gauge using its full contributing area. Every validation and frozen fitting score uses the gauge-specific denominator described below. Choose the earliest minimum of routed validation loss. The conventional training command starts immediately with routed updates. Initialize only on a new fit, without a transfer parent or a scheduled scale transition.
+
+The [lumped control](../scripts/owp_pilot_control.py) uses one area-weighted elevation and slope per watershed and estimates weather and terrain moments at basin resolution. It fits the same 126-unit OWP network for nine signed passes, dividing residuals by each station's fitting deviation plus 0.1 mm/h. It clips predictions to zero for validation and deployment. Both fits select their earliest minimum validation loss before evaluating the four other watersheds. Only the short pilot runs the lumped control.
+
+Read `fit/history.csv` and `fit/best.json` first. The `development_probes` directory contains these outputs.
+
+| File | Contents |
+| --- | --- |
+| `comparison.csv` | Both models, with two rows per gauge and model. The first interval (`space`) covers December 31, 2009 through June 30, 2010 inclusive. The second (`space_time`) covers July 1 through December 29, 2010. |
+| `metrics.csv` and station CSVs | Distributed scores and hourly series, including missing observations. |
+| `lumped/` | The same scores and series for the control, its validation history and the selected state dictionary with fitted transforms. |
+| `protocol.json` | Source IDs, selected epochs, dates, model digests, probe signatures through the first interval and checksums for the complete paired series. |
+
+The [development record](../development_logs_and_review/distributed_iteration.md) gives the comparison design.
+
+The separate 41-gauge launcher `scripts/train_owp_snow.py` defaults to `runs/owp_snow_distributed_v9`. It uses the same initialization and retains the 30 routed epochs specified by the original plan. The 41-gauge version 9 run stopped after six epochs. Its [training diagnostics](../development_logs_and_review/fit_diagnostics.md) cover the fitting interval. The full launcher writes an adjacent `.split.json` file containing the ordered station lists. Keep it with the run when moving a training directory. A changed list stops the launcher before continuation or scoring. The full launcher evaluates the original spatial holdout after fitting using the recorded hydraulic backend.
+
+## Repeat the historical regional response fit (v10)
+
+On the GB10 workstation the following command runs the eight-source pilot and its four development probes. A successful process exit starts a fresh fit on the 41 original training gauges and scores the frozen model on the 26 spatial holdouts. The workflow checks for completion of the pilot, without imposing a skill threshold.
+
+```sh
+tmux new-session -d -s owp_v10 -c "$HOME/NeuralNgen" 'bash scripts/run_owp_response.sh'
+tail -F "$HOME/NeuralNgen/runs/owp_snow_distributed_v10.log"
+```
+
+The [launcher](../scripts/run_owp_response.sh) uses the neuralhydrology environment and SciPy. Both fits use 144 signed runoff passes and 18 passes with fixed travel times. Full hydraulic evaluations 1, 2 and 3 correspond to passes 72, 144 and 162. The second evaluation supplies timing kernels using only simulated flows in the fitting period. A gauge with no simulated runoff uses zero delay and is flagged in `travel_time.csv`. The earliest minimum validation loss selects the exported model. The pilot lumped control uses the same pass counts. The historical 30-epoch schedule remains available through the original launcher without `--response`.
+
+Use `runs/owp_snow_pilot_v10/fit` and `runs/owp_snow_distributed_v10` for the two distributed fits. Each contains `passes.csv` for optimizer progress, `history.csv` for the hydraulic evaluations and `best.json` for the selected model. Rerunning the same command after an interruption resumes the last committed pass and repeats any incomplete hydraulic evaluation. The adjacent `.status` file records the workflow exit code. A completed pilot is skipped on restart.
+
+## Measure the training response at twelve gauges
+
+The [runoff fitting study](../development_logs_and_review/fit_dynamics.md) checks a single set of OWP weights on 276 divides in eleven networks. It uses the prepared OWP snow training manifest, the two California NGIAB cases and three additional coastal training cases under `/data/ngen`. Run from the repository root with a new output path. The analysis dependencies include SciPy. Both the LSTM and channel solver require CUDA for this benchmark.
+
+```sh
+PYTHONPATH=src python -u scripts/verify_training_response.py runs/response_101
+```
+
+The default seed is 101. For the other two repetitions, supply `--seed 902` or `--seed 2026` and a new directory. The two training intervals start on October 1 in 2009 and 2018. Matching by month, day and hour keeps each network's own clock. Each weekly update includes every divide and all available gauge observations. The first stage makes 144 passes. It replays weather chronologically to recover a state for the start of every week, then fits weekly residuals in random order. A fresh state cache is built each pass.
+
+A full Saint-Venant simulation gives a pair of simulated time series at each gauge, the upstream area mean and the routed depth. A nonnegative 48-hour filter fitted to those pairs approximates travel time during 18 refinement passes. Each update recomputes the previous week, clips local runoff at zero, accounts for travel time and scores only the current week. The final evaluation runs the full solver again.
+
+Read `summary.json` and `refined/scores.csv` first. Each row reports one gauge with a finite-hour count, hourly NSE and signed volume bias. A pass requires NSE ≥ 0.5 and absolute volume bias ≤ 25% at that gauge. `runoff/` holds the first replay. Both stage directories contain a model state dictionary and one hourly archive per panel with ordered identifiers, UTC timestamps, observed depth (`y`), local divide depth (`local`), upstream mean (`a`) and routed depth (`q`) in mm/h. `inputs.json` records the sample identity. The two optimization histories and `travel_time.csv` record the steps and filter coefficients. The `*_divides.csv` files show total precipitation, local runoff, runoff ratio and fraction of dry hours per divide. The `direct_*` columns in the score tables measure area-weighted local depth before transport.
+
+This experiment measures how well the model fits its training periods. The regional launcher, model selection and spatial evaluation remain separate. The benchmark writes all files under its new output directory.
 
 ## Train Carmel and Arroyo Seco together
 
@@ -121,7 +393,7 @@ python -m neuralngen.distributed test "$CASE" "$MODEL" "$RUN/test-selected" --de
 
 `--fine-tune` accepts one case and a selected NeuralNgen OWP bundle. Keep the parent configuration, model, scaler and `selection.json` together. The trainer checks the selection checksum and requires validation to start at or after the parent's recorded cutoff. It resets the optimizer and states, preserves the original input and output transforms, and trains all weights with one tenth of the normal learning rates. Gauge loss scales use only the new training observations. Supply the same parent when using `--resume`.
 
-Epoch 0 scores the original model on the new validation dates before any update. It wins ties and remains selected if no epoch improves the mean normalized validation error. Its bundle keeps the original positive OWP epoch. Read `best.json` for the local epoch and config. Each selected export records the source digest and local `fine_tune_epoch`. The `test` command uses CPU routing by default. `test --device cuda` checks and accelerates the channel solver while keeping the deployment LSTM on CPU, as in GPU training validation.
+Epoch 0 scores the original model on the new validation dates before any update. It wins ties and remains selected if no epoch improves the mean normalized validation error. Its bundle keeps the original positive OWP epoch. Read `best.json` for the local epoch and config. Each fine-tuning export records the source digest and local `fine_tune_epoch`. The `test` command uses CPU routing by default. `test --device cuda` checks and accelerates the channel solver while keeping the deployment LSTM on CPU, as in GPU training validation.
 
 ## Prepare a real basin
 
@@ -156,6 +428,8 @@ python -m neuralngen.distributed test basin_b/case.json "$MODEL" basin_b/test
 All cases must have the same UTC warm-up, train, validation and test start hours. They may have different test lengths. Use one verified fabric vintage. The loader rejects shared divide, reach, nexus or gauge IDs. Put nested gauges and tributaries sharing a junction in one connected case, with all observations in its CSV.
 
 Each basin carries separate recurrent and channel states. One shared parameter set learns from all basins. The trainer pools the input statistics across training divide-hours, static statistics across divides and target statistics across available gauge-hours. It accumulates gradients across basins, giving each gauge equal weight over the full training record. It clips and updates once per common window. A basin with no observations in a window still advances its states. Select the epoch with the lowest `validation_loss`. This is the mean of per-gauge `normalized_mse` values on available validation hours, using the frozen training scales. `loss_gauges` counts gauges with validation residuals and `scored_gauges` counts those with a defined NSE. A gauge with constant validation flow contributes its residual even though NSE is undefined. A gauge with no validation observations is omitted. At least one gauge needs variable validation observations to report NSE. The median NSE describes the selected weights and can hide a large error at a single gauge. `study.json` records each basin in command order, along with its signature, gauge support and channel mesh. Every basin's forcing must currently fit in memory.
+
+The [historical coastal study](../development_logs_and_review/coastal.md) used a two-stage residual scale from the third round onward. Reproduce its original gauge denominator with revision `0e85421`. In current runs the transition uses the new gauge offset before the switch and for validation throughout. The driver passes `--pooled-depth-after 22` to the regional trainer. Epochs 1 through 22 use per-gauge scales. Beginning at epoch 23, the optimizer divides depth errors by one standard deviation pooled over valid training depths. In discharge units this denominator is the pooled depth deviation multiplied by the upstream area in km² and divided by 3.6. Counts and masks stay fixed. The validation scale stays gauge-specific, so every candidate checkpoint is compared on the same objective. Repeat the same argument on resume. The training fingerprint includes the transition, `study.json` records both scales and `history.csv` records the active training scale. The standard training command retains the same per-gauge scales for all epochs. The OWP pilot and snow launcher use the pooled optimizer scale throughout their routed stages.
 
 For a spatial holdout, omit that basin from fitting and selection. Evaluate the selected bundle separately on the held-out basin after the test cutoff. Keep its case, reporting intervals and forcing history comparable. Report spatial transfer separately from temporal holdout skill on the fitted basins.
 
@@ -254,7 +528,7 @@ The trainer initializes a fresh OWP-compatible model with a fixed seed. Imported
 
 - Run the contributing divides of each basin together in graph order. Reset LSTM and channel states at the beginning of each epoch. Spin up from historical forcing, then carry both states chronologically. Truncate gradients at balanced windows of at most 168 hours. The final hour of each window is followed directly by the first of the next.
 - Fit 126 hidden units with forget bias 3, head dropout 0.1, seed 101, gradient norm clipping at 1 and Adam. The nine-epoch learning rates are 0.001 for epochs 1–2, 0.0008 for 3–4 and 0.0005 thereafter.
-- Minimize squared routed-flow errors normalized by each gauge's full training deviation plus 0.1 times the pooled depth deviation converted to the local gauge's units. Divide by each gauge's valid training count and average over gauges. The sole loss is this normalized routed discharge residual. The OWP head clips negative predictions to zero. Check `zero_gradient_updates` for updates with vanishing gradients. Inspect `zero_runoff_basin_windows` for observed basin windows with no local runoff and `zero_runoff_validation_divides` for entire divides that stay dry through validation. These counts can also reflect genuinely dry conditions. A completely unobserved window advances state without an optimizer step.
+- Minimize squared routed-flow errors normalized by each gauge's full training deviation in discharge units plus a fixed 0.1 mm/h converted to the local gauge's units. For a gauge with upstream area A in km² and population standard deviation σ of valid fitting depths in mm/h, the denominator in m³/s is `(σ + 0.1) × A / 3.6`. The offset limits the weight assigned to very dry gauges. A change in another basin's observed variance leaves this denominator unchanged. Divide by each gauge's valid training count and average over gauges. The standard optimizer uses this normalized routed discharge residual alone. The OWP head clips negative predictions to zero before routing. Check `zero_gradient_updates` for updates with vanishing gradients. Inspect `zero_runoff_basin_windows` for observed basin windows with no local runoff and `zero_runoff_validation_divides` for entire divides that stay dry through validation. These counts can also reflect genuinely dry conditions. A completely unobserved window advances state without an optimizer step.
 - Rebuild spin-up and simulation states with fixed weights and dropout off for validation and test. The initial state comes from forcing history only. Use independent spatial holdouts in future studies before claiming ungauged-basin skill.
 - The local model does not enforce a catchment water budget. The channel solver checks a separate conservation ledger. A small numerical residual cannot establish that land runoff or channel geometry is realistic.
 

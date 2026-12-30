@@ -3,7 +3,10 @@
 import gzip
 import json
 from datetime import date
+from io import BytesIO
 from pathlib import Path
+from types import SimpleNamespace
+from urllib.error import HTTPError
 
 import pandas as pd
 import pytest
@@ -101,6 +104,7 @@ def test_legacy_links_survive_observation_refresh(adapter, tmp_path, monkeypatch
     "change",
     [
         {"time": "2023-11-05T08:41:00Z"},
+        {"time": "2023-11-05T08:45:00.000001Z"},
         {"approval_status": "Provisional"},
         {"qualifier": ["ESTIMATED"]},
         {"value": "-999999"},
@@ -164,3 +168,95 @@ def test_cached_year_is_trimmed_to_exclusive_stop(adapter, tmp_path, monkeypatch
     source = report["sources"][0]
     assert source["selected_samples"] == 8
     assert source["response_samples"] == 9
+
+
+def test_dense_station_retries_short_intervals_and_reuses_cache(
+    adapter, tmp_path, monkeypatch
+):
+    """A station may switch to five-minute telemetry halfway through a year."""
+    start, stop = date(2023, 1, 1), date(2024, 1, 1)
+    requests = []
+
+    def download(url):
+        requests.append(url)
+        doc = _document("11111500")
+        if len(requests) == 1:
+            doc["links"] = [{"rel": "next"}]
+        else:
+            day = url.split("datetime=")[1][:10]
+            for feature, minute in zip(doc["features"], range(0, 40, 5)):
+                feature["properties"]["time"] = f"{day}T00:{minute:02d}:00Z"
+            extra = dict(doc["features"][0]["properties"], time=f"{day}T00:45:00Z")
+            doc["features"].append({"properties": extra})
+            doc["numberReturned"] += 1
+        return json.dumps(doc).encode()
+
+    monkeypatch.setattr(adapter, "_download", download)
+    (tmp_path / "raw_usgs").mkdir()
+    q, report = adapter._station(tmp_path, "11111500", start, stop)
+    assert len(requests) == 4
+    assert len(q) == 8760 and q.count() == 3
+    assert q.dropna().index.month.tolist() == [1, 5, 9]
+    assert (q.dropna() == (1 + 4 + 0 + 1) / 4 * adapter.CFS_TO_CMS).all()
+    assert len(report["sources"]) == 3
+    monkeypatch.setattr(adapter, "_download", lambda url: pytest.fail(url))
+    replay, metadata = adapter._station(tmp_path, "11111500", start, stop)
+    pd.testing.assert_series_equal(q, replay)
+    assert metadata == report
+
+
+@pytest.mark.parametrize(
+    "retry, pause",
+    [("19", 20), ("Thu, 01 Jan 1970 00:00:19 GMT", 20), (None, 61), ("bad", 61)],
+)
+def test_rate_limit_pauses_other_stations_before_retry(
+    adapter, monkeypatch, retry, pause
+):
+    elapsed = []
+
+    def now():
+        return sum(elapsed)
+
+    monkeypatch.setattr(adapter, "_resume_at", 0)
+    monkeypatch.setattr(adapter, "_request_spacing", 0)
+    monkeypatch.setattr(
+        adapter, "time", SimpleNamespace(monotonic=now, time=now, sleep=elapsed.append)
+    )
+    calls = []
+
+    def request(req, timeout):
+        calls.append(now())
+        if len(calls) == 1:
+            raise HTTPError(
+                req.full_url, 429, "Too many requests", {"Retry-After": retry}, None
+            )
+        response = BytesIO(b"data")
+        response.headers = {}
+        return response
+
+    monkeypatch.setattr(adapter, "urlopen", request)
+    assert adapter._download(adapter.API) == b"data"
+    assert calls == [0, pause]
+    # Concurrent replies can extend the wait. A shorter reply cannot cancel it.
+    adapter._pause_for_limit("30")
+    adapter._pause_for_limit("2")
+    assert adapter._download(adapter.API) == b"data"
+    assert calls[-1] == pause + 31
+    assert adapter._download(adapter.API) == b"data"
+    assert calls[-1] == pause + 31 + adapter._RECOVERY_SECONDS
+    assert elapsed == [pause, 31, adapter._RECOVERY_SECONDS]
+
+
+def test_fractional_extra_reading_preserves_the_four_grid_values(adapter):
+    doc = _document("11143200")
+    extra = dict(
+        doc["features"][0]["properties"],
+        time="2023-11-05T08:07:47.028947+00:00",
+        value="9999",
+    )
+    doc["features"].append({"properties": extra})
+    doc["numberReturned"] += 1
+    flow, report = adapter._hourly(doc, "11143200", START, STOP)
+    assert flow.iloc[8] == pytest.approx(2.5 * adapter.CFS_TO_CMS)
+    assert report["off_grid_samples"] == 1
+    assert report["complete_hours"] == 2

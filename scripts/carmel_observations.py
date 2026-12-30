@@ -11,8 +11,11 @@ import hashlib
 import json
 import time
 from datetime import date, timedelta
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Lock
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 import numpy as np
@@ -22,18 +25,66 @@ import pandas as pd
 GAUGES = {"11143200": "nex-3326496", "11143250": "wb-3326500"}
 API = "https://api.waterdata.usgs.gov/ogcapi/v1/collections/continuous/items"
 CFS_TO_CMS = 0.3048**3
+# The USGS series can mix whole seconds and fractional seconds in one page.
+# pandas 1.x accepted mixed ISO timestamps before the named parser existed.
+_ISO_TIMES = "ISO8601" if int(pd.__version__.split(".")[0]) >= 2 else None
+
+
+# A regional collection can request several stations at once. All download
+# threads share the server's cooldown even when a single station reaches it.
+_request_lock = Lock()
+_resume_at = 0.0
+_request_spacing = 0.0
+# During the regional collection, a depleted anonymous quota recovered at
+# approximately one response per 24 seconds. Leave a margin after HTTP 429.
+_RECOVERY_SECONDS = 25.0
+
+
+def _pause_for_limit(header):
+    global _resume_at, _request_spacing
+    try:
+        delay = int(header)
+    except (TypeError, ValueError):
+        try:
+            delay = parsedate_to_datetime(header).timestamp() - time.time()
+        except (TypeError, ValueError, OverflowError):
+            delay = 60
+    with _request_lock:
+        _resume_at = max(_resume_at, time.monotonic() + max(delay, 0) + 1)
+        _request_spacing = _RECOVERY_SECONDS
+    print(f"USGS request limit. Waiting at least {max(delay, 0):.0f} s.", flush=True)
+
+
+def _wait_for_usgs():
+    global _resume_at
+    while True:
+        with _request_lock:
+            now = time.monotonic()
+            delay = _resume_at - now
+            if delay <= 0:
+                # Reserve one slot before releasing the lock. Threads that
+                # woke at the same time must recheck the shared deadline.
+                _resume_at = now + _request_spacing
+                return
+        time.sleep(delay)
 
 
 def _download(url):
     request = Request(url, headers={"Accept-Encoding": "gzip"})
     for attempt in range(3):
+        _wait_for_usgs()
         try:
             with urlopen(request, timeout=100) as response:
                 raw = response.read()
                 if response.headers.get("Content-Encoding") == "gzip":
                     return gzip.decompress(raw)
                 return raw
-        except (OSError, EOFError):
+        except (OSError, EOFError) as exc:
+            if isinstance(exc, HTTPError) and exc.code == 429:
+                _pause_for_limit((exc.headers or {}).get("Retry-After"))
+                if attempt == 2:
+                    raise
+                continue
             if attempt == 2:
                 raise
             time.sleep(2 ** (attempt + 1))
@@ -63,7 +114,7 @@ def _hourly(document, gauge, start, stop, *, selected_stop=None):
     series_id = frame.time_series_id.iloc[0]
     if not frame.time.str.contains(r"(?:Z|[+-]\d\d:\d\d)$", na=False).all():
         raise ValueError("Expected explicit UTC offsets")
-    frame.index = pd.to_datetime(frame.time, utc=True)
+    frame.index = pd.to_datetime(frame.time, utc=True, format=_ISO_TIMES)
     begin = pd.Timestamp(start, tz="UTC")
     end = pd.Timestamp(stop, tz="UTC")
     if (
@@ -102,13 +153,18 @@ def _hourly(document, gauge, start, stop, *, selected_stop=None):
 
 def _station(root, gauge, start, stop):
     pieces, records = [], []
-    # These USGS sites report every 15 minutes. One year fits a single page.
+    # Some gauges change to five-minute telemetry, exceeding the annual
+    # page limit. Four months fit on one page at either sampling interval.
+    months = 12
     while start < stop:
-        year_end = (pd.Timestamp(start) + pd.DateOffset(years=1)).date()
-        end = min(stop, year_end)
+        short_end = (pd.Timestamp(start) + pd.DateOffset(months=4)).date()
+        if (root / "raw_usgs" / f"{gauge}_{start}_{short_end}.json.gz").is_file():
+            months = 4
+        request_end = (pd.Timestamp(start) + pd.DateOffset(months=months)).date()
+        end = min(stop, request_end)
         # Reuse a complete cached year even for a shorter final request.
-        if (root / "raw_usgs" / f"{gauge}_{start}_{year_end}.json.gz").is_file():
-            end = year_end
+        if (root / "raw_usgs" / f"{gauge}_{start}_{request_end}.json.gz").is_file():
+            end = request_end
         url = (
             f"{API}?monitoring_location_id=USGS-{gauge}&parameter_code=00060"
             f"&datetime={start}T00:00:00Z%2F{end - timedelta(days=1)}T23:59:59Z"
@@ -118,6 +174,13 @@ def _station(root, gauge, start, stop):
         cached = path.is_file()
         raw = gzip.decompress(path.read_bytes()) if cached else _download(url)
         document = json.loads(raw)
+        if (
+            months == 12
+            and end > short_end
+            and any(link["rel"] == "next" for link in document["links"])
+        ):
+            months = 4
+            continue
         series, record = _hourly(document, gauge, start, end, selected_stop=stop)
         if not cached:
             with TemporaryDirectory(dir=path.parent) as tmp:
